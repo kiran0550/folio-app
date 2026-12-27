@@ -6,7 +6,8 @@
 static void discard_backend_log(enum ggml_log_level level, const char *text, void *data) {}
 
 // Called serially. Keep only model weights between requests.
-const char *generate(const char *path, const char *prompt, char *out, int capacity, FolioProgress report) {
+const char *generate(const char *path, const char *prompt, char *out, int capacity, FolioProgress report, bool *overflow) {
+    *overflow = false;
     static struct llama_model *model;
     if (!model) {
         report("Loading Qwen3 4B on CPU", -1);
@@ -25,7 +26,8 @@ const char *generate(const char *path, const char *prompt, char *out, int capaci
     const struct llama_vocab *v = llama_model_get_vocab(model);
     llama_token tokens[8192];
     int count = llama_tokenize(v, prompt, strlen(prompt), tokens, 8192, true, true);
-    if (count <= 0 || count > 8192 - 768) return "Too much text. Try a shorter question or fewer documents.";
+    *overflow = count < 0 || count > 8192 - 768;
+    if (*overflow || count == 0) return "Too much text. Try a shorter question or fewer documents.";
     report("Processing prompt", count);
     struct llama_context_params cp = llama_context_default_params();
     cp.offload_kqv = false; cp.n_ctx = 8192;

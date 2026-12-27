@@ -19,8 +19,23 @@ import PDFKit
         context.endPDFPage()
         context.closePDF()
         try data.write(to:file)
-        let result = try ask("When does Harbor open?",[try Document(file)])
+        let docs = [try Document(file)]
+        let result = try ask("When does Harbor open?",docs)
         guard result.answer.contains("9:45"), result.answer.contains("[1]") else { activity("Self-test failed"); exit(1) }
+        let store = SessionStore(folder: file.deletingPathExtension())
+        defer { try? FileManager.default.removeItem(at:store.folder) }
+        let first = Chat(docs:docs, history:[result])
+        let second = Chat(docs:docs)
+        try store.save(first)
+        try store.save(second)
+        let restored = try store.load().chats
+        guard restored.count == 2, restored.first(where: { $0.id == second.id })?.history.isEmpty == true,
+              let saved = restored.first(where: { $0.id == first.id }),
+              saved.history.first?.sources.first?.id == docs.first?.parts.first?.id else { exit(1) }
+        let follow = try ask("And on which day does it open at that time?",saved.docs,history:saved.history)
+        guard follow.answer.lowercased().contains("tuesday"), follow.answer.contains("[1]") else { exit(1) }
+        try store.remove(first.id)
+        guard try store.load().chats.map(\.id) == [second.id] else { exit(1) }
         activity("Self-test passed")
     }
 }
@@ -31,8 +46,15 @@ struct Folio: App {
     }
 }
 struct Desk: View {
-    @State private var docs = [Document]()
-    @State private var history = [Exchange]()
+    @State private var chat = Chat()
+    @State private var saved = [Chat]()
+    @State private var loaded = false
+    @State private var unsaved = false
+    @State private var confirmDelete = false
+    @State private var removing: Document?
+    private let store = SessionStore()
+    var docs: [Document] { chat.docs }
+    var history: [Exchange] { chat.history }
     @State private var question = ""
     @State private var status = ""
     @State private var issue = ""
@@ -45,13 +67,19 @@ struct Desk: View {
             Divider()
             VStack(spacing:0) {
                 HStack {
-                    Text("Document chat").font(.headline)
+                    Text(chat.title).font(.headline).lineLimit(1)
                     Spacer()
-                    Button("Clear chat") { history = []; activity("Chat cleared") }.disabled(busy || history.isEmpty)
+                    Button("Clear chat") { chat.history = []; save() }.disabled(busy || history.isEmpty)
                 }.padding(20)
                 Divider()
                 if history.isEmpty && !busy { welcome }
                 else { transcript }
+                if unsaved {
+                    HStack {
+                        Text("Save failed. Retry before switching or quitting.").foregroundColor(.red)
+                        Button("Retry") { save() }.disabled(busy)
+                    }
+                }
                 if !issue.isEmpty {
                     HStack {
                         Text(issue).foregroundColor(.red)
@@ -62,10 +90,45 @@ struct Desk: View {
                 composer
             }.background(Color(nsColor:.textBackgroundColor))
         }.tint(pine)
+        .onAppear { restore() }
+        .alert("Delete this session?", isPresented:$confirmDelete) {
+            Button("Delete", role:.destructive) { deleteSession() }
+            Button("Cancel", role:.cancel) {}
+        } message: { Text("Removes the saved conversation and its local text copies. Original files stay untouched.") }
+        .alert("Remove document and clear this chat?", isPresented: Binding(get:{ removing != nil }, set:{ if !$0 { removing = nil } }), presenting:removing) { doc in
+            Button("Remove", role:.destructive) {
+                chat.docs.removeAll { $0.id == doc.id }
+                chat.history = []
+                save()
+            }
+            Button("Cancel",role:.cancel) {}
+        }
     }
     var sidebar: some View {
-        VStack(alignment:.leading,spacing:18) {
+        VStack(alignment:.leading,spacing:12) {
             Label("Folio",systemImage:"books.vertical.fill").font(.system(size:25,weight:.bold,design:.serif))
+            Menu {
+                Button("Empty session") { switchTo(Chat()) }
+                Button("Use current documents") { switchTo(Chat(docs:docs)); save() }.disabled(docs.isEmpty)
+            } label: { Label("New chat", systemImage:"square.and.pencil") }
+            .disabled(busy || unsaved)
+            ScrollView {
+                LazyVStack(spacing:4) {
+                    ForEach(saved) { session in
+                        Button { switchTo(session) } label: {
+                            VStack(alignment:.leading,spacing:3) {
+                                Text(session.title).lineLimit(1)
+                                Text("\(session.history.count) answers · \(session.docs.count) files").font(.caption).foregroundColor(.secondary)
+                            }.frame(maxWidth:.infinity,alignment:.leading).padding(7)
+                                .background(RoundedRectangle(cornerRadius:7).fill(session.id == chat.id ? pine.opacity(0.18) : Color.clear))
+                        }.buttonStyle(.plain).disabled(busy || unsaved).help(session.title)
+                    }
+                }
+            }
+            if saved.contains(where: { $0.id == chat.id }) {
+                Button("Delete session", role:.destructive) { confirmDelete = true }.disabled(busy)
+            }
+            Divider()
             Button(action:pick) {
                 Label("Add documents",systemImage:"plus").frame(maxWidth:.infinity).padding(.vertical,5)
             }.buttonStyle(.borderedProminent).disabled(busy)
@@ -76,18 +139,17 @@ struct Desk: View {
                         Image(systemName:"doc.text")
                         Text(doc.name).lineLimit(2).truncationMode(.middle).help(doc.name)
                         Spacer()
-                        Button { activity("Document removed and chat cleared"); docs.removeAll { $0.id == doc.id }; history = [] } label: {
+                        Button { removing = doc } label: {
                             Image(systemName:"xmark.circle")
                         }.buttonStyle(.plain).disabled(busy).help("Remove and clear chat")
                     }.padding(.vertical,6)
                 }
             }
-            if !docs.isEmpty {
-                Button("Clear session") { activity("Session cleared"); docs = []; history = []; question = ""; issue = "" }.disabled(busy)
-            }
             Divider()
+            VStack(alignment:.leading) {
             Label("On this Mac",systemImage:"lock.fill").font(.headline)
-            Text("Qwen3 4B  ·  Offline\nNo saved chat history").font(.callout).foregroundColor(.secondary)
+            Text("Qwen3 4B  ·  Offline\nChats and text saved locally").font(.callout).foregroundColor(.secondary)
+            }
         }.padding(20).frame(width:245).background(pine.opacity(0.07))
     }
     var welcome: some View {
@@ -127,7 +189,7 @@ struct Desk: View {
                     if busy { HStack { ProgressView().controlSize(.small); Text(status) } }
                     Color.clear.frame(height:1).id("end")
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(26)
-            }.onChange(of:status) { _ in reader.scrollTo("end") }
+            }.onAppear { reader.scrollTo("end") }.id(chat.id).onChange(of:status) { _ in reader.scrollTo("end") }
         }
     }
     var composer: some View {
@@ -139,9 +201,50 @@ struct Desk: View {
                     .buttonStyle(.borderedProminent).disabled(question.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }.disabled(busy || docs.isEmpty).padding(12)
                 .background(RoundedRectangle(cornerRadius:14).stroke(Color.secondary.opacity(0.4)))
-            Text("Each question uses up to 8 excerpts. Check citations for accuracy.")
+            Text("Uses up to 6 previous turns and 8 excerpts. Check citations for accuracy.")
                 .font(.caption).foregroundColor(.secondary)
         }.padding(22)
+    }
+    func restore() {
+        guard !loaded else { return }
+        loaded = true
+        do {
+            let result = try store.load()
+            saved = result.chats
+            if let latest = saved.first { chat = latest }
+            if result.skipped > 0 { issue = "Some sessions could not be opened. Their files are unchanged." }
+        } catch { issue = "Could not read saved sessions." }
+    }
+    func switchTo(_ next: Chat) {
+        guard next.id != chat.id else { return }
+        chat = next
+        question = ""
+        issue = ""
+        focused = true
+        activity("Session switched turns=\(history.count)")
+    }
+    func save() {
+        chat.updated = Date()
+        do {
+            if docs.isEmpty {
+                if saved.contains(where: { $0.id == chat.id }) { try store.remove(chat.id) }
+                saved.removeAll { $0.id == chat.id }
+                chat = Chat()
+            } else {
+                try store.save(chat)
+                saved.removeAll { $0.id == chat.id }
+                saved.insert(chat, at:0)
+            }
+            unsaved = false
+        } catch { unsaved = true; activity("Session save failed") }
+    }
+    func deleteSession() {
+        do {
+            try store.remove(chat.id)
+            saved.removeAll { $0.id == chat.id }
+            unsaved = false
+            switchTo(saved.first ?? Chat())
+        } catch { issue = "Could not delete this session." }
     }
     func pick() {
         let panel = NSOpenPanel()
@@ -154,10 +257,12 @@ struct Desk: View {
         DispatchQueue.global(qos:.userInitiated).async {
             let results = files.map { url in Result { try Document(url) } }
             DispatchQueue.main.async {
+                let before = docs.count
                 for (url,result) in zip(files,results) {
-                    do { let doc = try result.get(); docs.append(doc); history = [] }
+                    do { let doc = try result.get(); chat.docs.append(doc) }
                     catch { issue += "\(url.lastPathComponent) — \(error.localizedDescription)\n" }
                 }
+                if docs.count > before { save() }
                 status = ""; focused = true
             }
         }
@@ -166,11 +271,12 @@ struct Desk: View {
         let q = question.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !busy, !q.isEmpty, !docs.isEmpty else { return }
         let inputs = docs
+        let previous = history
         issue = ""; status = "Answering on this Mac…"
         DispatchQueue.global(qos:.userInitiated).async {
-            let result = Result { try ask(q,inputs) }
+            let result = Result { try ask(q,inputs,history:previous) }
             DispatchQueue.main.async {
-                do { history.append(try result.get()); question = "" }
+                do { chat.history.append(try result.get()); question = ""; save() }
                 catch { issue = error.localizedDescription }
                 status = ""; focused = true
             }

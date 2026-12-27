@@ -4,7 +4,7 @@ Folio is a native Mac app for asking questions about local documents. It runs Qw
 
 ## Run the installed app with live logs
 
-If Folio is already open, finish your session and quit with Command-Q. Quitting clears your chat. Open Terminal and run these commands on this Mac.
+If Folio is already open, quit with Command-Q before relaunching. Versions predating session support cannot save an existing conversation. Open Terminal and run these commands on this Mac.
 
 ```bash
 cd "$HOME/Documents/Code/host-llm-locally"
@@ -16,8 +16,20 @@ On another Mac, change the first line to the folder containing this README. Keep
 1. Click **Add documents** and choose files stored outside cloud folders.
 2. Ask a complete question or choose a suggested prompt. The first question loads the model. Later questions reuse it.
 3. Expand **View excerpts** to compare citations with the original passages.
-4. Use **Clear chat** to keep documents loaded or **Clear session** to remove them too. Changing the file set clears the chat.
+4. Ask a follow-up such as “Which of those dates comes first?” or choose another chat in the sidebar.
 5. Quit with Command-Q to release the model and return to the shell.
+
+## Chat sessions
+
+Folio automatically saves a session when you import documents and after each completed answer. The most recently updated chat opens on launch. Select any saved chat in the sidebar to resume it. Unsent drafts and unfinished answers are not saved.
+
+- **New chat → Empty session** starts with no files or previous questions.
+- **New chat → Use current documents** starts a separate conversation with the same extracted text. Each session has its own copy.
+- **Add documents** keeps earlier answers. Removing a document asks for confirmation and clears the conversation to prevent old answers from reintroducing removed material. Removing the last document removes the session.
+- **Clear chat** erases questions and answers for this session and keeps its documents.
+- **Delete session** removes that conversation and its saved text after confirmation. Other sessions and original files are unaffected.
+
+The full transcript stays available for reading. Each answer uses up to six recent question and answer pairs from the active session. The last exchange also helps select relevant passages. If the prompt exceeds the model limit, Folio drops older pairs first, then reduces excerpts and finally drops the last pair if necessary. Restate important details from older messages when needed.
 
 ### Read the logs
 
@@ -26,14 +38,14 @@ Look for lines marked `[Folio]`. Timestamps are in UTC. Here is part of a succes
 ```text
 2026-12-27T02:53:23Z [Folio] Extracting PDF pages=1
 2026-12-27T02:53:23Z [Folio] Document ready passages=1
-2026-12-27T02:53:23Z [Folio] Selected excerpts=1 available=1
+2026-12-27T02:53:23Z [Folio] Context turns=0 excerpts=1
 2026-12-27T02:53:23Z [Folio] Loading Qwen3 4B on CPU
 2026-12-27T02:53:23Z [Folio] Processing prompt tokens=138
 2026-12-27T02:53:24Z [Folio] Generation complete tokens=16
 2026-12-27T02:53:24Z [Folio] Answer ready elapsed=1.60s
 ```
 
-`available` counts all passages across loaded files. The selected excerpts go into the prompt along with instructions and the question. Generation progress updates every 64 output tokens. Elapsed time covers retrieval through answer completion, including any model load.
+`Context` reports the number of earlier turns and excerpts used for this answer. The selected excerpts go into the prompt along with instructions and the question. Generation progress updates every 64 output tokens. Elapsed time covers retrieval through answer completion, including any model load.
 
 Folio writes these events to standard error and creates no log file. The events omit file names, paths, document text, questions and answers. Terminal scrollback can retain activity metadata. macOS may print its own diagnostics separately. For import or question failures, see the app window for details.
 
@@ -52,7 +64,7 @@ bash run.sh
 
 Setup downloads the llama.cpp b6000 arm64 binaries and headers from GitHub and Qwen3-4B-Q4_K_M.gguf (about 2.5 GB) from Hugging Face. It checks SHA-256 hashes, caches the downloads under `runtime/`, compiles the app and signs it locally. The weights live at `runtime/model.gguf` and are bundled into `Folio.app/Contents/Resources/model.gguf`. You can disconnect from the internet after setup.
 
-The self-test creates a temporary synthetic PDF, extracts text, asks the local model a question and checks the answer and citation. It should end with `[Folio] Self-test passed` and exit. The final command opens the interactive app.
+The self-test creates a temporary synthetic PDF, extracts text, asks the local model a question and checks the answer and citation. It also saves and restores two temporary sessions, runs a follow-up and checks that deleting one session preserves the other. It should end with `[Folio] Self-test passed` and exit. The final command opens the interactive app.
 
 ## Rebuild and troubleshoot
 
@@ -65,10 +77,12 @@ The self-test creates a temporary synthetic PDF, extracts text, asks the local m
 
 ## Privacy
 
-The native app runs Qwen3 4B Q4_K_M in process through llama.cpp on the CPU. It needs no account, server, browser or internet connection. The signed macOS App Sandbox permits read-only access to user-selected files and has no client or server network entitlement. Folio does not save a chat database, extracted text or prompts. The app cannot control macOS services, other software, backups or sync folders. Keep sensitive files outside cloud storage and disconnect networking for device-wide isolation.
+The native app runs Qwen3 4B Q4_K_M in process through llama.cpp on the CPU. It needs no account, server, browser or internet connection. The signed macOS App Sandbox permits read-only access to user-selected files and has no client or server network entitlement.
+
+Folio saves **unencrypted JSON** containing filenames, extracted text, questions, answers and cited passages in its local sandbox at `~/Library/Containers/local.folio.offline/Data/Library/Application Support/Folio/Sessions/`. The folder is marked for exclusion from backups. Session files are outside the project directory. Documents are snapshots and do not update when an original file changes. The app cannot control macOS services, other software, backups or sync folders. Keep sensitive files outside cloud storage and disconnect networking for device-wide isolation.
 
 ## Scope
 
 - Text PDFs, UTF-8 TXT, Markdown and CSV up to 50 MB per file and 2,500 passages each. Image-only pages are skipped. No OCR or spreadsheet calculations.
-- Each question is independent. The app splits text into overlapping passages and selects up to eight by keyword relevance. Summary requests starting with “Summar” sample across longer inputs. Some files or details may be missed. Ask about one file at a time for better coverage.
+- The app splits text into overlapping passages and selects up to eight by keyword relevance. Summary requests starting with “Summar” sample across longer inputs. Some files or details may be missed. Ask about one file at a time for better coverage.
 - Answers can contain mistakes. Check excerpts and original files before relying on them.
