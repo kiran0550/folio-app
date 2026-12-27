@@ -1,0 +1,9 @@
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.folio.offline</string>
+<key>CFBundleExecutable</key><string>Folio</string>
+<key>CFBundleName</key><string>Folio</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
